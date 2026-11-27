@@ -409,6 +409,16 @@ def migrate(conn):
                  'by_id INTEGER REFERENCES users(id) ON DELETE CASCADE, '
                  'asked_at REAL NOT NULL, opens_at REAL, cancelled_at REAL, used_at REAL)')
     conn.execute('CREATE INDEX IF NOT EXISTS vouches_user ON vouches(user_id)')
+    if 'digits' not in {row[1] for row in conn.execute('PRAGMA table_info(vouches)')}:
+        conn.execute('ALTER TABLE vouches ADD COLUMN digits TEXT')
+    # A device let in by an ask (not by the code): it may not set a new code without the old one.
+    if 'by_ask' not in {row[1] for row in conn.execute('PRAGMA table_info(devices)')}:
+        conn.execute('ALTER TABLE devices ADD COLUMN by_ask INTEGER NOT NULL DEFAULT 0')
+    # Wrong tries at an ask's way in, counted apart from signing in so they never lock the owner out.
+    conn.execute('CREATE TABLE IF NOT EXISTS ask_failures ('
+                 'user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, '
+                 'source TEXT NOT NULL, at REAL NOT NULL)')
+    conn.execute('CREATE INDEX IF NOT EXISTS ask_failures_user ON ask_failures(user_id, source, at)')
     # What one keeper should hear about once: the other left, or changed who can see it.
     conn.execute('CREATE TABLE IF NOT EXISTS keep_news ('
                  'id TEXT PRIMARY KEY, '

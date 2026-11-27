@@ -85,56 +85,75 @@ echo "a second device's key, the first still works: $(send -H "Authorization: Be
 curl -s -o /dev/null "${O[@]}" "${J[@]}" -X DELETE $B/api/me/send-key
 rule "a Share menu key worked after it was turned off" "$(send -H "Authorization: Bearer $SK" -H 'X-Mutt-Name: late.txt' --data-binary @"$SP/shed" | cut -d' ' -f1)" 401
 
-# ---- getting back in (11b): named people vouch, the way opens after one day,
-# every device can cancel; a signed-in device lets a new one in.
-L=(-b "$SP/l.txt" -c "$SP/l.txt"); F=(-b "$SP/f.txt" -c "$SP/f.txt"); X=(-b "$SP/x.txt" -c "$SP/x.txt")
+# ---- getting back in (11b), inside the app only: named people vouch, the way opens after one day,
+# every device can cancel; a device that signed in with the code lets a new one in; no yes is blind.
+L=(-b "$SP/l.txt" -c "$SP/l.txt"); F=(-b "$SP/f.txt" -c "$SP/f.txt"); X=(-b "$SP/x.txt" -c "$SP/x.txt"); N=(-b "$SP/n.txt" -c "$SP/n.txt")
 rm -f "$SP/l.txt" "$SP/f.txt" "$SP/x.txt" "$SP/n.txt"
-curl -s -o /dev/null "${L[@]}" "${J[@]}" -X POST $B/api/auth/signup -d '{"username":"lost","pin":"581736"}'
+JA=("${J[@]}" -H X-Mutt-App:0.1)
+pick() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+LKEY=$(curl -s "${L[@]}" "${J[@]}" -X POST $B/api/auth/signup -d '{"username":"lost","pin":"581736"}' | pick "d.get('recoveryKey','')")
 curl -s -o /dev/null "${F[@]}" "${J[@]}" -X POST $B/api/auth/signup -d '{"username":"friend","pin":"581737"}'
 curl -s -o /dev/null "${X[@]}" "${J[@]}" -X POST $B/api/auth/signup -d '{"username":"stranger","pin":"581738"}'
 curl -s -o /dev/null "${J[@]}" -X POST $B/api/auth/signup -d '{"username":"nobodyset","pin":"581739"}'
-pick() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
-ask() { curl -s "${J[@]}" -H "X-Forwarded-For: $1" -X POST $B/api/auth/ask -d "{\"username\":\"$2\",\"kind\":\"$3\"}"; }
-enter() { status "${J[@]}" -c "$SP/n.txt" -H "X-Forwarded-For: $1" -X POST $B/api/auth/ask/enter -d "{\"username\":\"$2\",\"ask\":\"$3\",\"pin\":\"$4\"}"; }
-theirs() { curl -s "$@" "${J[@]}" $B/api/me/asks | pick "' '.join(a['id'] for a in d['theirs'])"; }
-mine() { curl -s "${L[@]}" "${J[@]}" $B/api/me/asks | pick "' '.join(a['id'] for a in d['mine'] if a['kind'] == '${1:-vouch}')"; }
+ask() { curl -s "${JA[@]}" -H "X-Forwarded-For: $1" -X POST $B/api/auth/ask -d "{\"username\":\"$2\",\"kind\":\"$3\"}"; }
+enter() { status "${JA[@]}" "${@:5}" -H "X-Forwarded-For: $1" -X POST $B/api/auth/ask/enter -d "{\"username\":\"$2\",\"ask\":\"$3\",\"pin\":\"$4\"}"; }
+asks() { curl -s "$@" "${JA[@]}" $B/api/me/asks; }
+theirs() { asks "$@" | pick "' '.join(a['id'] + ':' + a['digits'] for a in d['theirs'])"; }
+mine() { local k=$1; shift; asks "${L[@]}" | pick "' '.join(a['id'] + ':' + a['digits'] for a in d['mine'] if a['kind'] == '$k' and not a['by'])"; }
+yes() { local id=${1%%:*} dg=${1##*:}; shift; status "$@" "${JA[@]}" -X POST $B/api/me/asks/$id/yes -d "{\"digits\":\"$dg\"}"; }
+name() { status "${L[@]}" "${JA[@]}" -X POST $B/api/me/trusted -d "{\"username\":\"$1\",\"pin\":\"$2\"${3:+,\"remove\":true}}"; }
 opennow() { MUTT_DATA_DIR="$SP/data" python3 -c "
 from mutt import db; c = db.connect(); c.execute('UPDATE vouches SET opens_at = opens_at - 86401 WHERE opens_at IS NOT NULL'); c.commit()"; }
-echo "naming a trusted person: $(status "${L[@]}" "${J[@]}" -X POST $B/api/me/trusted -d '{"username":"friend","pin":"581736"}')"
-rule "a trusted person was named without the code" "$(status "${L[@]}" "${J[@]}" -X POST $B/api/me/trusted -d '{"username":"stranger","pin":"000000"}')" 403
-rule "the wait for a vouch is not one day" "$(curl -s "${L[@]}" "${J[@]}" $B/api/me/asks | pick "d['wait']")" 86400
+rule "the website could reach the app's vouches" "$(status "${J[@]}" -X POST $B/api/auth/ask -d '{"username":"lost","kind":"vouch"}') $(status "${L[@]}" "${J[@]}" $B/api/me/asks) $(status "${L[@]}" "${J[@]}" -X POST $B/api/me/trusted -d '{"username":"friend","pin":"581736"}')" "404 404 404"
+echo "naming a trusted person: $(name friend 581736)"
+rule "a trusted person was named or unnamed without the code" "$(name stranger 000000) $(name friend 000000 rm)" "403 403"
+rule "the wait for a vouch is not one day" "$(asks "${L[@]}" | pick "d['wait']")" 86400
 shape() { ask "$1" "$2" vouch | pick "sorted(d) == ['ask','digits'] and len(d['ask']) > 30"; }
 rule "asking told whether a name exists or has a trusted person" "$(shape 8.8.0.1 lost) $(shape 8.8.0.2 nobodyset) $(shape 8.8.0.3 no-such-person)" "True True True"
-# a cancelled vouch lets nobody in
+curl -s -o /dev/null "${L[@]}" "${JA[@]}" -X POST $B/api/me/asks/cancel
+# a cancelled vouch lets nobody in; a yes is never blind
 T=$(ask 8.8.1.1 lost vouch | pick "d['ask']"); ID=$(theirs "${F[@]}")
-rule "a person not named could answer an ask" "$(theirs "${X[@]}") $(status "${X[@]}" "${J[@]}" -X POST $B/api/me/asks/$ID/yes)" " 404"
-echo "the trusted person says yes: $(status "${F[@]}" "${J[@]}" -X POST $B/api/me/asks/$ID/yes)"
-echo "the account's devices see it: $([ "$(mine)" = "$ID" ] && echo yes)"
+rule "a person not named could answer an ask" "$(theirs "${X[@]}") $(yes "$ID" "${X[@]}")" " 404"
+rule "a yes was given blind" "$(yes "${ID%%:*}:000" "${F[@]}")" 400
+echo "the trusted person says yes: $(yes "$ID" "${F[@]}")"
+echo "the account's devices see it: $(asks "${L[@]}" | pick "[a['by'] for a in d['mine']]")"
 rule "someone got in by a vouch before the wait" "$(enter 8.8.1.2 lost "$T" 735294)" 401
-echo "a device cancels: $(curl -s "${L[@]}" "${J[@]}" -X POST $B/api/me/asks/cancel | pick "d['cancelled']")"
+echo "a device cancels: $(curl -s "${L[@]}" "${JA[@]}" -X POST $B/api/me/asks/cancel | pick "d['cancelled']")"
 opennow
 rule "a cancelled vouch let someone in" "$(enter 8.8.1.3 lost "$T" 735294)" 401
-# a vouch from someone not named does nothing
-T=$(ask 8.8.2.1 lost vouch | pick "d['ask']"); ID=$(theirs "${F[@]}")
-status "${F[@]}" "${J[@]}" -X POST $B/api/me/asks/$ID/yes >/dev/null
-curl -s -o /dev/null "${L[@]}" "${J[@]}" -X POST $B/api/me/trusted -d '{"username":"friend","remove":true}'
-opennow
+# a vouch from someone no longer named does nothing
+T=$(ask 8.8.2.1 lost vouch | pick "d['ask']"); yes "$(theirs "${F[@]}")" "${F[@]}" >/dev/null
+name friend 581736 rm >/dev/null; opennow
 rule "a vouch from someone no longer named let someone in" "$(enter 8.8.2.2 lost "$T" 735294)" 401
-curl -s -o /dev/null "${L[@]}" "${J[@]}" -X POST $B/api/me/trusted -d '{"username":"friend","pin":"581736"}'
-# lockout counts vouch tries
-for i in 1 2 3 4 5 6; do enter 8.8.3.1 lost "wrong-$i-aaaaaaaaaaaaaaaaaaaaaaaaaaa" 735294 >/dev/null; done
-rule "guessing an ask's way in was not locked out" "$(enter 8.8.3.1 lost "$T" 735294)" 429
-# a signed-in device lets a new one in, and only its own account's
-D=$(ask 8.8.4.1 lost device); DT=$(echo "$D" | pick "d['ask']"); DID=$(mine device)
-rule "another account let a device in" "$(status "${X[@]}" "${J[@]}" -X POST $B/api/me/asks/$DID/yes)" 404
-rule "a device got in before anyone said yes" "$(enter 8.8.4.2 lost "$DT" "")" 401
-echo "the account's device says yes: $(status "${L[@]}" "${J[@]}" -X POST $B/api/me/asks/$DID/yes)"
-echo "the new device is in: $(enter 8.8.4.3 lost "$DT" "") $(status -b "$SP/n.txt" "${J[@]}" $B/api/me)"
-rule "a device's ask let in twice" "$(enter 8.8.4.4 lost "$DT" "")" 401
-# a vouch after the wait sets a new code, once
-T=$(ask 8.8.5.1 lost vouch | pick "d['ask']"); ID=$(theirs "${F[@]}")
-status "${F[@]}" "${J[@]}" -X POST $B/api/me/asks/$ID/yes >/dev/null
+name friend 581736 >/dev/null
+# a device: an ask never ends another's; only a device that signed in with the code says yes
+D1=$(ask 8.8.4.1 lost device | pick "d['ask']"); D2=$(ask 8.8.4.2 lost device | pick "d['ask']")
+rule "an ask ended another's" "$(mine device | wc -w | tr -d ' ')" 2
+DID=$(mine device | cut -d' ' -f1)
+rule "another account let a device in" "$(yes "$DID" "${X[@]}")" 404
+rule "a device got in before anyone said yes" "$(enter 8.8.4.3 lost "$D1" "") $(enter 8.8.4.3 lost "$D2" "")" "401 401"
+echo "the account's device says yes: $(yes "$DID" "${L[@]}")"
+echo "the new device is in: $(enter 8.8.4.4 lost "$D1" "" -c "$SP/n.txt") $(status "${N[@]}" "${J[@]}" $B/api/me)"
+rule "a device's ask let in twice" "$(enter 8.8.4.5 lost "$D1" "")" 401
+rule "a device let in by an ask let another in" "$(yes "$(mine device)" "${N[@]}")" 403
+rule "a device let in by an ask set a code without the old" "$(status "${N[@]}" "${JA[@]}" -X POST $B/api/me/pin -d '{"forgot":true,"next":"735111"}')" 403
+# wrong tries at a way in are locked out, apart from signing in, and every failure looks the same
+D3=$(ask 8.8.6.1 lost device | pick "d['ask']"); yes "$(mine device)" "${L[@]}" >/dev/null
+for i in 1 2 3 4 5 6; do enter 8.8.6.2 lost "wrong-$i-aaaaaaaaaaaaaaaaaaaaaaaaaaa" "" >/dev/null; done
+rule "guessing an ask's way in was not locked out" "$(enter 8.8.6.2 lost "$D3" "")" 401
+rule "wrong asks locked the owner's sign-in" "$(status "${J[@]}" -H 'X-Forwarded-For: 8.8.6.2' -X POST $B/api/auth/login -d '{"username":"lost","pin":"581736"}')" 200
+same() { curl -s "${JA[@]}" -H "X-Forwarded-For: $1" -X POST $B/api/auth/ask/enter -d "{\"username\":\"$2\",\"ask\":\"wrong-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"; }
+rule "a way in told whether a name exists" "$([ "$(same 8.8.6.3 lost)" = "$(same 8.8.6.4 no-such-person)" ] && echo same)" same
+# a new code (from the app) ends open asks and the trusted people
+ask 8.8.7.1 lost vouch >/dev/null; ask 8.8.7.1 lost device >/dev/null
+curl -s -o /dev/null "${L[@]}" "${JA[@]}" -X POST $B/api/me/pin -d '{"current":"581736","next":"581740"}'
+rule "a new code left open asks or trusted people" "$(asks "${L[@]}" | pick "len(d['mine']) + len(d['trusted'])")" 0
+name friend 581740 >/dev/null
+# a vouch after the wait sets a new code, once; the other devices end; a key already made still works
+T=$(ask 8.8.5.1 lost vouch | pick "d['ask']"); yes "$(theirs "${F[@]}")" "${F[@]}" >/dev/null
 opennow
 echo "after the wait, in with a new code: $(enter 8.8.5.2 lost "$T" 735294) $(status "${J[@]}" -X POST $B/api/auth/login -d '{"username":"lost","pin":"735294"}')"
 rule "a vouch let in twice" "$(enter 8.8.5.3 lost "$T" 735295)" 401
 rule "the other devices stayed signed in after a vouch" "$(status "${L[@]}" "${J[@]}" $B/api/me)" 401
+RB=$(printf '{"username":"lost","key":"%s","pin":"735299"}' "$LKEY")
+rule "a key already made stopped working after a vouch" "$(status "${J[@]}" -H 'X-Forwarded-For: 8.8.5.4' -X POST $B/api/auth/recover -d "$RB")" 200

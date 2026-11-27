@@ -17,6 +17,7 @@ import { dropHeldSearch, heldSearch, searchBody } from './search.js';
 import { icon } from './icons.js';
 import { askToKeep, planetWith } from './keeping.js';
 import { commentNotes } from './commentnotes.js';
+import { inApp, tell } from './app.js';
 import { sound } from './sound.js';
 
 const current = () => ({ ...DEFAULTS, ...session.prefs });
@@ -447,8 +448,23 @@ export function createStatusbar() {
   // Someone asking you to keep a planet together, and news of planets you keep with someone.
   const keepTip = askToKeep();
   // Live (live.js): what waits for you came in elsewhere.
+  // (inside the app only, 11b) asks to get into this account, and asks for your vouch: every device hears of
+  // them (live 'asks', and once on opening for a device that was away). Said as data on Mutt's own screen
+  // (`data-asks` on the page, `session.asks`, bus 'asks') and to the app; how it looks is the board's.
+  const heardAsks = () => {
+    if (!inApp || !session.user) return;
+    api.get('/api/me/asks').then((d) => {
+      session.asks = d;
+      const waiting = d.mine.length + d.theirs.length;
+      if (waiting) document.documentElement.dataset.asks = String(waiting); else delete document.documentElement.dataset.asks;
+      bus.emit('asks', d);
+      tell('asks.heard', { mine: d.mine.length, theirs: d.theirs.length });
+    }).catch(() => {});
+  };
+  heardAsks();
   bus.on('live', ({ t }) => {
     if (t === 'comments' || t === 'beams' || t === 'again') notes.refresh();
+    if (t === 'asks' || t === 'again') heardAsks();
     if (t === 'keep' || t === 'again') keepTip.refresh();
   });
   // A name, asked for each time you go out into the universe if you haven't given one.

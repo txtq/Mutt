@@ -770,7 +770,7 @@ def change_pin(req):
     if body.get('forgot'):
         # Forgotten it, but still signed in here: a browser that signed in to
         # this account may set a new code without the old one.
-        if not auth.known_device(req.db, req.user['id'], req.cookie(auth.DEVICE_COOKIE)):
+        if not auth.known_device(req.db, req.user['id'], req.cookie(auth.DEVICE_COOKIE), by_code=True):
             raise HttpError(403, 'Only a device you’ve signed in on before can do this.')
     else:
         require_pin(req, str(body.get('current') or ''), 'current code')
@@ -783,6 +783,7 @@ def change_pin(req):
     pin_hash, salt = auth.new_pin_hash(new_pin)
     req.db.execute('UPDATE users SET pin_hash = ?, pin_salt = ?, short_code = 0 WHERE id = ?', (pin_hash, salt, req.user['id']))
     auth.end_other_sessions(req.db, req.user['id'], req.session_token)
+    code_changed(req, req.user['id'])
     return json_response({'ok': True})
 
 
@@ -835,7 +836,20 @@ def require_admin(req):
     raise HttpError(404, 'Not found.')
 
 
-def set_new_code(req, user, pin):
+def code_changed(req, user_id):
+    """A new code ends every way in made under the old one: open asks and vouches, and the trusted
+    people (named again, with the new code). From the app (or a vouch), remembered devices end too,
+    but this one; the website's own remembered devices are as they were (rule 9)."""
+    req.db.execute('UPDATE vouches SET cancelled_at = ? WHERE user_id = ? AND cancelled_at IS NULL AND used_at IS NULL',
+                   (now(), user_id))
+    req.db.execute('DELETE FROM trusted_people WHERE user_id = ?', (user_id,))
+    if from_app(req):
+        req.db.execute('DELETE FROM devices WHERE user_id = ? AND device_hash != ?',
+                       (user_id, auth.device_hash(req.cookie(auth.DEVICE_COOKIE)) or ''))
+    live.tell_person(user_id, 'asks')
+
+
+def set_new_code(req, user, pin, new_key=True):
     """A new sign-in code for someone who couldn't get in: every other
     sign-in ends, misses are forgotten, and they get a fresh recovery key.
     Returns the response that signs them in here."""
@@ -843,11 +857,15 @@ def set_new_code(req, user, pin):
     if problem:
         raise HttpError(400, problem, weakPin=True)
     pin_hash, salt = auth.new_pin_hash(pin)
-    key = auth.new_recovery_key()
-    key_hash, key_salt = auth.new_key_hash(key)
+    key = auth.new_recovery_key() if new_key else None
     with db.transaction(req.db):
-        req.db.execute('UPDATE users SET pin_hash = ?, pin_salt = ?, short_code = 0, recovery_hash = ?, recovery_salt = ?, recovery_at = ? '
-                       'WHERE id = ?', (pin_hash, salt, key_hash, key_salt, now(), user['id']))
+        if key:
+            key_hash, key_salt = auth.new_key_hash(key)
+            req.db.execute('UPDATE users SET pin_hash = ?, pin_salt = ?, short_code = 0, recovery_hash = ?, recovery_salt = ?, recovery_at = ? '
+                           'WHERE id = ?', (pin_hash, salt, key_hash, key_salt, now(), user['id']))
+        else:   # (a vouch, 11b) a key already made is left as it was
+            req.db.execute('UPDATE users SET pin_hash = ?, pin_salt = ?, short_code = 0 WHERE id = ?', (pin_hash, salt, user['id']))
+            code_changed(req, user['id'])
         req.db.execute('DELETE FROM sessions WHERE user_id = ?', (user['id'],))
         req.db.execute('DELETE FROM login_failures WHERE user_id = ?', (user['id'],))
         req.db.execute("UPDATE reset_requests SET state = 'done', answered_at = ? WHERE user_id = ? "
@@ -855,7 +873,7 @@ def set_new_code(req, user, pin):
         token = auth.create_session(req.db, user['id'])
     user = req.db.execute('SELECT * FROM users WHERE id = ?', (user['id'],)).fetchone()
     return json_response({'user': me_json(req, user), 'prefs': user_prefs(user),
-                          'stats': user_stats(req.db, user['id']), 'recoveryKey': key},
+                          'stats': user_stats(req.db, user['id']), **({'recoveryKey': key} if key else {})},
                          headers=[auth.cookie_header(req, token), auth.remember_device(req, req.db, user['id'])])
 
 
@@ -929,17 +947,24 @@ def recover(req):
 
 
 # ---------------------------------------------------------------- vouches and devices (11b)
-# A person who can't get in asks (`/api/auth/ask`): a signed-in device of their
-# own account lets the new device in at once, or a person they named beforehand
-# vouches and the way opens after `auth.VOUCH_WAIT`, every device told and able
-# to cancel. Asking never tells whether a name exists or has anyone named.
+# Inside the app only (rule 9): every route here answers only the Mac app (`app_only`); the signed-in
+# account is the true gate. A person who can't get in asks (`/api/auth/ask`): a device of their own that
+# signed in with the code lets the new device in, or a person they named beforehand vouches and the way
+# opens after `auth.VOUCH_WAIT`; every device is told and any can cancel. A yes is never blind: it carries
+# the three digits the asker sees. Asking never tells whether a name exists or has anyone named.
 
 asks_by_ip = auth.RateLimiter(limit=10, window=60 * 60)
 ASK_KINDS = ('vouch', 'device')
+NOT_OPENED = 'That ask hasn’t opened.'
+
+
+def ask_live_for(kind):
+    return auth.DEVICE_ASK_TTL if kind == 'device' else auth.VOUCH_ASK_TTL
 
 
 @route('POST', r'/api/auth/ask', auth=False)
 def ask_in(req):
+    app_only(req)
     body = req.json()
     kind = body.get('kind')
     if kind not in ASK_KINDS:
@@ -953,27 +978,18 @@ def ask_in(req):
                           (auth.normalize_username(body.get('username')),)).fetchone()
     if user:
         with db.transaction(req.db):
-            # One open ask of each kind: a new one ends the last.
-            req.db.execute('UPDATE vouches SET cancelled_at = ? WHERE user_id = ? AND kind = ? AND by_id IS NULL '
-                           'AND cancelled_at IS NULL', (now(), user['id'], kind))
-            req.db.execute('INSERT INTO vouches (id, user_id, kind, token_hash, asked_at) VALUES (?, ?, ?, ?, ?)',
-                           (secrets.token_urlsafe(12), user['id'], kind, token_hash, now()))
-        if kind == 'device':
-            live.tell_person(user['id'], 'asks')
-        else:
-            for r in req.db.execute('SELECT person_id FROM trusted_people WHERE user_id = ?', (user['id'],)):
-                live.tell_person(r[0], 'asks')
+            # an ask never ends another's; past a few open ones, more are dropped unseen
+            open_now = req.db.execute('SELECT COUNT(*) FROM vouches WHERE user_id = ? AND kind = ? AND by_id IS NULL '
+                                      'AND cancelled_at IS NULL AND used_at IS NULL AND asked_at > ?',
+                                      (user['id'], kind, now() - ask_live_for(kind))).fetchone()[0]
+            if open_now < auth.ASKS_OPEN_MOST:
+                req.db.execute('INSERT INTO vouches (id, user_id, kind, token_hash, digits, asked_at) VALUES (?, ?, ?, ?, ?, ?)',
+                               (secrets.token_urlsafe(12), user['id'], kind, token_hash, digits, now()))
+                live.tell_person(user['id'], 'asks')     # every device of the account, either kind
+                if kind == 'vouch':
+                    for r in req.db.execute('SELECT person_id FROM trusted_people WHERE user_id = ?', (user['id'],)).fetchall():
+                        live.tell_person(r[0], 'asks')
     return json_response({'ask': token, 'digits': digits})
-
-
-def ask_by_token(conn, username, token):
-    """The asker's own ask, or None (the same for a name that doesn't exist)."""
-    token_hash = auth.ask_hash(token)
-    if not token_hash:
-        return None
-    return conn.execute('SELECT v.* FROM vouches v JOIN users u ON u.id = v.user_id '
-                        'WHERE u.username = ? AND v.token_hash = ?',
-                        (auth.normalize_username(username), token_hash)).fetchone()
 
 
 def ask_opens(conn, v, at):
@@ -991,66 +1007,68 @@ def ask_opens(conn, v, at):
 
 @route('POST', r'/api/auth/ask/state', auth=False)
 def ask_state(req):
+    app_only(req)
     body = req.json()
     wait = asks_by_ip.retry_after(req.client_ip)
     if wait:
         raise HttpError(429, f'Too many tries. Wait {auth.format_wait(wait)} and try again.', retryAfter=wait)
-    v = ask_by_token(req.db, body.get('username'), body.get('ask'))
-    if not v:
+    token_hash = auth.ask_hash(body.get('ask'))
+    v = req.db.execute('SELECT v.* FROM vouches v JOIN users u ON u.id = v.user_id WHERE u.username = ? AND v.token_hash = ?',
+                       (auth.normalize_username(body.get('username')), token_hash)).fetchone() if token_hash else None
+    if not v or (v['opens_at'] is None and not v['cancelled_at'] and not v['used_at']):
         return json_response({'state': 'waiting'})
     if v['cancelled_at'] or v['used_at']:
         return json_response({'state': 'ended'})
-    if v['opens_at'] is None:
-        return json_response({'state': 'waiting'})
     return json_response({'state': 'open' if ask_opens(req.db, v, now()) else 'yes', 'opensAt': v['opens_at']})
 
 
 @route('POST', r'/api/auth/ask/enter', auth=False)
 def ask_enter(req):
-    """In by an ask that opened: a device's comes straight in; a vouch sets a new code."""
+    """In by an ask that opened: a device's comes straight in; a vouch sets a new code. Every failure is
+    the same plain 401 (a name that doesn't exist, a wrong ask, a lock), counted in `ask_failures`."""
+    app_only(req)
     body = req.json()
     ip = req.client_ip
-    wait = auth.login_failures_by_ip.retry_after(ip)
-    if wait:
-        raise HttpError(429, f'Too many tries. Wait {auth.format_wait(wait)} and try again.', retryAfter=wait)
+    if auth.login_failures_by_ip.retry_after(ip):
+        auth.burn_time('x')
+        raise HttpError(401, NOT_OPENED)
     username = auth.normalize_username(body.get('username'))
     pin = str(body.get('pin') or '')
     user = req.db.execute('SELECT * FROM users WHERE username = ?', (username,)).fetchone()
+    auth.burn_time(pin or 'x')     # the same work whether or not the name exists
     if not user:
-        auth.burn_time(pin or 'x')
         auth.login_failures_by_ip.hit(ip)
-        raise HttpError(401, 'That ask hasn’t opened.')
+        raise HttpError(401, NOT_OPENED)
     token_hash = auth.ask_hash(body.get('ask'))
 
     def opened():
         v = req.db.execute('SELECT * FROM vouches WHERE user_id = ? AND token_hash = ?',
                            (user['id'], token_hash)).fetchone() if token_hash else None
         return v if ask_opens(req.db, v, now()) else None
-    failure, v = auth._guarded(req.db, 'login_failures', user['id'], ip, opened)
+    failure, v = auth._guarded(req.db, 'ask_failures', user['id'], ip, opened)
     if failure:
-        status, message, extra = failure
-        if status == 401:
-            message = 'That ask hasn’t opened.'
-        raise HttpError(status, message, **extra)
+        raise HttpError(401, NOT_OPENED)
     if v['kind'] == 'vouch':
         problem = auth.pin_problem(pin)
         if problem:
             raise HttpError(400, problem, weakPin=True)
-    used = req.db.execute('UPDATE vouches SET used_at = ? WHERE id = ? AND used_at IS NULL', (now(), v['id']))
+    used = req.db.execute('UPDATE vouches SET used_at = ? WHERE id = ? AND used_at IS NULL AND cancelled_at IS NULL',
+                          (now(), v['id']))
     if used.rowcount != 1:
-        raise HttpError(401, 'That ask hasn’t opened.')
+        raise HttpError(401, NOT_OPENED)
     if v['kind'] == 'vouch':
-        return set_new_code(req, user, pin)
+        return set_new_code(req, user, pin, new_key=False)
     token = auth.create_session(req.db, user['id'])
     return json_response({'user': me_json(req, user), 'prefs': user_prefs(user),
                           'stats': user_stats(req.db, user['id'])},
-                         headers=[auth.cookie_header(req, token), auth.remember_device(req, req.db, user['id'])])
+                         headers=[auth.cookie_header(req, token), auth.remember_device(req, req.db, user['id'], by_ask=True)])
 
 
 @route('GET', r'/api/me/asks')
 def my_asks(req):
-    """Asks this account can answer: a new device of its own, a person who
-    named you; and the open ones for this account, which any device may cancel."""
+    """Asks this account can answer (a new device of its own; a person who named you), the open ones
+    for this account (any device may cancel), with the digits each asker sees; and who you named."""
+    app_only(req)
     me, at = req.user['id'], now()
     rows = req.db.execute(
         'SELECT v.*, u.username AS name, b.username AS by_name FROM vouches v JOIN users u ON u.id = v.user_id '
@@ -1059,23 +1077,28 @@ def my_asks(req):
         '(SELECT user_id FROM trusted_people WHERE person_id = ?)))', (me, me)).fetchall()
     mine, theirs = [], []
     for v in rows:
-        live_for = auth.DEVICE_ASK_TTL if v['kind'] == 'device' else auth.VOUCH_ASK_TTL
-        if v['by_id'] is None and at > v['asked_at'] + live_for:
+        if v['by_id'] is None and at > v['asked_at'] + ask_live_for(v['kind']):
             continue
         if v['by_id'] is not None and at > (v['asked_at'] + auth.DEVICE_ASK_TTL if v['kind'] == 'device'
                                             else v['opens_at'] + auth.VOUCH_OPEN_FOR):
             continue
         row = {'id': v['id'], 'kind': v['kind'], 'askedAt': v['asked_at'], 'opensAt': v['opens_at'],
-               'by': v['by_name']}
+               'by': v['by_name'], 'digits': v['digits']}
         if v['user_id'] == me:
             mine.append(row)
         else:
             theirs.append(dict(row, name=v['name']))
-    return json_response({'mine': mine, 'theirs': theirs, 'wait': auth.VOUCH_WAIT})
+    named = req.db.execute('SELECT u.username, t.named_at FROM trusted_people t JOIN users u ON u.id = t.person_id '
+                           'WHERE t.user_id = ? ORDER BY t.named_at', (me,)).fetchall()
+    return json_response({'mine': mine, 'theirs': theirs, 'wait': auth.VOUCH_WAIT,
+                          'trusted': [{'name': r[0], 'namedAt': r[1]} for r in named]})
 
 
 @route('POST', r'/api/me/asks/(?P<ask_id>[\w-]{1,40})/(?P<answer>yes|no)')
 def answer_ask(req, ask_id, answer):
+    """A yes carries the digits the asker sees (never blind). A device's yes comes only from a device
+    of the account that signed in with the code."""
+    app_only(req)
     me, at = req.user['id'], now()
     v = req.db.execute('SELECT * FROM vouches WHERE id = ? AND by_id IS NULL AND cancelled_at IS NULL '
                        'AND used_at IS NULL', (ask_id,)).fetchone()
@@ -1090,10 +1113,17 @@ def answer_ask(req, ask_id, answer):
         raise HttpError(404, 'Not found.')
     if answer == 'no':
         req.db.execute('UPDATE vouches SET cancelled_at = ? WHERE id = ?', (at, v['id']))
+        live.tell_person(v['user_id'], 'asks')
         return json_response({'ok': True})
+    digits = str(req.json().get('digits') or '')
+    if not v['digits'] or not hmac.compare_digest(digits.encode(), v['digits'].encode()):
+        raise HttpError(400, 'Those aren’t the digits it shows.')
+    if v['kind'] == 'device' and not auth.known_device(req.db, me, req.cookie(auth.DEVICE_COOKIE), by_code=True):
+        raise HttpError(403, 'Only a device you’ve signed in on with your code can do this.')
     opens = at if v['kind'] == 'device' else at + auth.VOUCH_WAIT
-    req.db.execute('UPDATE vouches SET by_id = ?, opens_at = ? WHERE id = ?', (me, opens, v['id']))
-    # Every device of the account hears now; one that is away learns on its next `/api/me/asks`.
+    req.db.execute('UPDATE vouches SET by_id = ?, opens_at = ? WHERE id = ? AND by_id IS NULL AND cancelled_at IS NULL',
+                   (me, opens, v['id']))
+    # every device of the account hears now; one that is away learns on its next `/api/me/asks`
     live.tell_person(v['user_id'], 'asks')
     return json_response({'ok': True, 'opensAt': opens})
 
@@ -1101,42 +1131,38 @@ def answer_ask(req, ask_id, answer):
 @route('POST', r'/api/me/asks/cancel')
 def cancel_asks(req):
     """Any signed-in device ends every open ask for this account."""
+    app_only(req)
     n = req.db.execute('UPDATE vouches SET cancelled_at = ? WHERE user_id = ? AND cancelled_at IS NULL '
                        'AND used_at IS NULL', (now(), req.user['id'])).rowcount
     live.tell_person(req.user['id'], 'asks')
     return json_response({'cancelled': n})
 
 
-@route('GET', r'/api/me/trusted')
-def trusted_list(req):
-    rows = req.db.execute('SELECT u.username FROM trusted_people t JOIN users u ON u.id = t.person_id '
-                          'WHERE t.user_id = ? ORDER BY t.named_at', (req.user['id'],)).fetchall()
-    return json_response({'people': [r[0] for r in rows]})
-
-
 @route('POST', r'/api/me/trusted')
 def trusted_change(req):
-    """Name (or unname) a person who may vouch for you. Naming needs your code."""
+    """Name or unname a person who may vouch for you: either needs your code, afresh; every device is told."""
+    app_only(req)
     body = req.json()
     if auth.login_failures_by_ip.retry_after(req.client_ip):
         raise HttpError(429, 'Too many tries. Wait a few minutes.')
+    require_pin(req, str(body.get('pin') or ''))
     person = req.db.execute('SELECT id FROM users WHERE username = ?',
                             (auth.normalize_username(body.get('username')),)).fetchone()
     if body.get('remove'):
         if person:
-            req.db.execute('DELETE FROM trusted_people WHERE user_id = ? AND person_id = ?',
-                           (req.user['id'], person['id']))
-        return trusted_list(req)
-    require_pin(req, str(body.get('pin') or ''))
-    if not person or person['id'] == req.user['id']:
-        raise HttpError(404, 'No one by that name.')
-    count = req.db.execute('SELECT COUNT(*) FROM trusted_people WHERE user_id = ?', (req.user['id'],)).fetchone()[0]
-    if count >= auth.TRUSTED_MOST:
-        raise HttpError(400, f'At most {auth.TRUSTED_MOST} people.')
-    req.db.execute('INSERT OR IGNORE INTO trusted_people (user_id, person_id, named_at) VALUES (?, ?, ?)',
-                   (req.user['id'], person['id'], now()))
+            req.db.execute('DELETE FROM trusted_people WHERE user_id = ? AND person_id = ?', (req.user['id'], person['id']))
+    else:
+        if not person or person['id'] == req.user['id']:
+            raise HttpError(404, 'No one by that name.')
+        count = req.db.execute('SELECT COUNT(*) FROM trusted_people WHERE user_id = ?', (req.user['id'],)).fetchone()[0]
+        if count >= auth.TRUSTED_MOST:
+            raise HttpError(400, f'At most {auth.TRUSTED_MOST} people.')
+        req.db.execute('INSERT OR IGNORE INTO trusted_people (user_id, person_id, named_at) VALUES (?, ?, ?)',
+                       (req.user['id'], person['id'], now()))
     live.tell_person(req.user['id'], 'asks')
-    return trusted_list(req)
+    rows = req.db.execute('SELECT u.username FROM trusted_people t JOIN users u ON u.id = t.person_id '
+                          'WHERE t.user_id = ? ORDER BY t.named_at', (req.user['id'],)).fetchall()
+    return json_response({'people': [r[0] for r in rows]})
 
 
 @route('POST', r'/api/auth/reset-request', auth=False)

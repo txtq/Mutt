@@ -59,6 +59,7 @@ VOUCH_ASK_TTL = 7 * 24 * 60 * 60     # an ask nobody answered ends
 VOUCH_OPEN_FOR = 7 * 24 * 60 * 60    # after the wait, how long the way stays open
 DEVICE_ASK_TTL = 10 * 60             # a new device asking a signed-in one
 TRUSTED_MOST = 5
+ASKS_OPEN_MOST = 3                   # open asks of one kind per account; more are dropped unseen
 DEVICE_COOKIE = 'mutt_device'
 DEVICE_TTL = 400 * 24 * 60 * 60  # the longest browsers keep a cookie
 
@@ -337,21 +338,26 @@ def _guarded(conn, table, user_id, ip, check, device=None, limit=ACCOUNT_LIMIT):
     return None, result
 
 
-def known_device(conn, user_id, token):
+def known_device(conn, user_id, token, by_code=False):
+    """`by_code`: only a device that signed in with the code (never one let in by an ask)."""
     if not token or len(token) > 100:
         return False
-    return bool(conn.execute('SELECT 1 FROM devices WHERE device_hash = ? AND user_id = ?',
+    return bool(conn.execute('SELECT 1 FROM devices WHERE device_hash = ? AND user_id = ?' + (' AND by_ask = 0' if by_code else ''),
                              (_token_hash(token), user_id)).fetchone())
 
 
-def remember_device(req, conn, user_id):
+def device_hash(token):
+    return _token_hash(token) if token and len(token) <= 100 else None
+
+
+def remember_device(req, conn, user_id, by_ask=False):
     """Mark this browser as one that has signed in to the account.
     Returns the Set-Cookie header to send (the cookie is refreshed each time)."""
     token = req.cookie(DEVICE_COOKIE)
     if not token or not re.fullmatch(r'[\w-]{20,100}', token):
         token = secrets.token_urlsafe(32)
-    conn.execute('INSERT OR REPLACE INTO devices (device_hash, user_id, seen_at) VALUES (?, ?, ?)',
-                 (_token_hash(token), user_id, time.time()))
+    conn.execute('INSERT OR REPLACE INTO devices (device_hash, user_id, seen_at, by_ask) VALUES (?, ?, ?, ?)',
+                 (_token_hash(token), user_id, time.time(), 1 if by_ask else 0))
     return cookie_header(req, token, max_age=DEVICE_TTL, name=DEVICE_COOKIE)
 
 
@@ -411,6 +417,7 @@ def prune_sessions(conn):
     conn.execute('DELETE FROM login_failures WHERE at < ?', (time.time() - FAILURE_WINDOW,))
     conn.execute('DELETE FROM devices WHERE seen_at < ?', (time.time() - DEVICE_TTL,))
     conn.execute('DELETE FROM vouches WHERE asked_at < ?', (time.time() - 30 * 24 * 60 * 60,))
+    conn.execute('DELETE FROM ask_failures WHERE at < ?', (time.time() - FAILURE_WINDOW,))
 
 
 def cookie_header(req, token, max_age=SESSION_TTL, name=SESSION_COOKIE):

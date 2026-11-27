@@ -395,6 +395,20 @@ def migrate(conn):
                  'from_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, '
                  'to_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, '
                  'asked_at REAL NOT NULL, waved INTEGER NOT NULL DEFAULT 0)')
+    # Getting back in (11b): people named beforehand who may vouch, and asks to
+    # get in (`kind` 'vouch': a trusted person said yes and the wait runs;
+    # 'device': a signed-in device of the same account said yes).
+    conn.execute('CREATE TABLE IF NOT EXISTS trusted_people ('
+                 'user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, '
+                 'person_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, '
+                 'named_at REAL NOT NULL, PRIMARY KEY (user_id, person_id))')
+    conn.execute('CREATE TABLE IF NOT EXISTS vouches ('
+                 'id TEXT PRIMARY KEY, '
+                 'user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, '
+                 'kind TEXT NOT NULL, token_hash TEXT NOT NULL, '
+                 'by_id INTEGER REFERENCES users(id) ON DELETE CASCADE, '
+                 'asked_at REAL NOT NULL, opens_at REAL, cancelled_at REAL, used_at REAL)')
+    conn.execute('CREATE INDEX IF NOT EXISTS vouches_user ON vouches(user_id)')
     # What one keeper should hear about once: the other left, or changed who can see it.
     conn.execute('CREATE TABLE IF NOT EXISTS keep_news ('
                  'id TEXT PRIMARY KEY, '

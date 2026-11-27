@@ -50,3 +50,23 @@ rule holds: the send route took a file with a cookie and no key -> no
 rule holds: the Share menu key opened something other than sending -> no
 a second device's key, the first still works: 201 201
 rule holds: a Share menu key worked after it was turned off -> no
+naming a trusted person: 200
+rule holds: a trusted person was named without the code -> no
+rule holds: the wait for a vouch is not one day -> no
+rule holds: asking told whether a name exists or has a trusted person -> no
+rule holds: a person not named could answer an ask -> no
+the trusted person says yes: 200
+the account's devices see it: yes
+rule holds: someone got in by a vouch before the wait -> no
+a device cancels: 1
+rule holds: a cancelled vouch let someone in -> no
+rule holds: a vouch from someone no longer named let someone in -> no
+rule holds: guessing an ask's way in was not locked out -> no
+rule holds: another account let a device in -> no
+rule holds: a device got in before anyone said yes -> no
+the account's device says yes: 200
+the new device is in: 200 200
+rule holds: a device's ask let in twice -> no
+after the wait, in with a new code: 200 200
+rule holds: a vouch let in twice -> no
+rule holds: the other devices stayed signed in after a vouch -> no

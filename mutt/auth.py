@@ -52,6 +52,13 @@ ACCOUNT_LIMIT = 40  # one source can make at most ~35 misses a day, so it never 
 # A 4-digit guess can only open a 4-digit code (an older account, or a planet's
 # code), where 10,000 tries cover every code, so those stop much sooner.
 SHORT_LIMIT = 10
+# Getting back in (11b). A trusted person's yes opens the way only after this
+# wait, so every device of the account hears of it and can cancel first.
+VOUCH_WAIT = 24 * 60 * 60
+VOUCH_ASK_TTL = 7 * 24 * 60 * 60     # an ask nobody answered ends
+VOUCH_OPEN_FOR = 7 * 24 * 60 * 60    # after the wait, how long the way stays open
+DEVICE_ASK_TTL = 10 * 60             # a new device asking a signed-in one
+TRUSTED_MOST = 5
 DEVICE_COOKIE = 'mutt_device'
 DEVICE_TTL = 400 * 24 * 60 * 60  # the longest browsers keep a cookie
 
@@ -403,6 +410,7 @@ def prune_sessions(conn):
     conn.execute('DELETE FROM share_failures WHERE at < ?', (time.time() - FAILURE_WINDOW,))
     conn.execute('DELETE FROM login_failures WHERE at < ?', (time.time() - FAILURE_WINDOW,))
     conn.execute('DELETE FROM devices WHERE seen_at < ?', (time.time() - DEVICE_TTL,))
+    conn.execute('DELETE FROM vouches WHERE asked_at < ?', (time.time() - 30 * 24 * 60 * 60,))
 
 
 def cookie_header(req, token, max_age=SESSION_TTL, name=SESSION_COOKIE):
@@ -434,3 +442,17 @@ def pin_problem(pin):
         if 1940 <= int(year) <= 2039:
             return 'Codes with a year in them are easy to guess. Try another.'
     return None
+
+
+def ask_token():
+    """(token for the asker, its hash to keep, the three digits both sides see)."""
+    token = secrets.token_urlsafe(32)
+    return token, _token_hash(token), match_digits(token)
+
+
+def match_digits(token):
+    return '%03d' % (int.from_bytes(hashlib.sha256(('mutt-ask:' + token).encode()).digest()[:4], 'big') % 1000)
+
+
+def ask_hash(token):
+    return _token_hash(token) if token and len(token) <= 100 else None

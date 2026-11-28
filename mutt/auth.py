@@ -59,6 +59,7 @@ VOUCH_ASK_TTL = 7 * 24 * 60 * 60     # an ask nobody answered ends
 VOUCH_OPEN_FOR = 7 * 24 * 60 * 60    # after the wait, how long the way stays open
 DEVICE_ASK_TTL = 10 * 60             # a new device asking a signed-in one
 TRUSTED_MOST = 5
+ASK_TAKES = 0.25                    # seconds every ask takes, whether or not the name exists (writing one takes longer than not)
 ASKS_OPEN_MOST = 3                   # open asks of one kind per account; more are dropped unseen
 DEVICE_COOKIE = 'mutt_device'
 DEVICE_TTL = 400 * 24 * 60 * 60  # the longest browsers keep a cookie

@@ -973,6 +973,7 @@ def ask_in(req):
     if wait:
         raise HttpError(429, f'Too many tries. Wait {auth.format_wait(wait)} and try again.', retryAfter=wait)
     asks_by_ip.hit(req.client_ip)
+    began = time.monotonic()
     token, token_hash, digits = auth.ask_token()
     user = req.db.execute('SELECT id FROM users WHERE username = ?',
                           (auth.normalize_username(body.get('username')),)).fetchone()
@@ -992,6 +993,7 @@ def ask_in(req):
             if kind == 'vouch':
                 for r in req.db.execute('SELECT person_id FROM trusted_people WHERE user_id = ?', (user['id'],)).fetchall():
                     live.tell_person(r[0], 'asks')
+    time.sleep(max(0.0, auth.ASK_TAKES - (time.monotonic() - began)))   # a missing name answers no sooner than a real one
     return json_response({'ask': token, 'digits': digits})
 
 

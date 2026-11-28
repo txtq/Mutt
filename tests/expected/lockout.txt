@@ -55,6 +55,7 @@ naming a trusted person: 200
 rule holds: a trusted person was named or unnamed without the code -> no
 rule holds: the wait for a vouch is not one day -> no
 rule holds: asking told whether a name exists or has a trusted person -> no
+rule holds: asking took less time for a missing name -> no
 rule holds: a person not named could answer an ask -> no
 rule holds: a yes was given blind -> no
 the trusted person says yes: 200

@@ -110,6 +110,8 @@ rule "a trusted person was named or unnamed without the code" "$(name stranger 0
 rule "the wait for a vouch is not one day" "$(asks "${L[@]}" | pick "d['wait']")" 86400
 shape() { ask "$1" "$2" vouch | pick "sorted(d) == ['ask','digits'] and len(d['ask']) > 30"; }
 rule "asking told whether a name exists or has a trusted person" "$(shape 8.8.0.1 lost) $(shape 8.8.0.2 nobodyset) $(shape 8.8.0.3 no-such-person)" "True True True"
+took() { curl -s -o /dev/null -w '%{time_total}' "${JA[@]}" -H "X-Forwarded-For: $1" -X POST $B/api/auth/ask -d "{\"username\":\"$2\",\"kind\":\"vouch\"}"; }
+rule "asking took less time for a missing name" "$(python3 -c "import sys; print(all(float(t) >= 0.25 for t in sys.argv[1:]))" $(took 8.8.0.4 nobodyset) $(took 8.8.0.5 no-such-person) $(took 8.8.0.6 nobodyset))" True
 curl -s -o /dev/null "${L[@]}" "${JA[@]}" -X POST $B/api/me/asks/cancel
 # a cancelled vouch lets nobody in; a yes is never blind
 T=$(ask 8.8.1.1 lost vouch | pick "d['ask']"); ID=$(theirs "${F[@]}")

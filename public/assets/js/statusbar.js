@@ -462,6 +462,12 @@ export function createStatusbar() {
     }).catch(() => {});
   };
   heardAsks();
+  // a device away, or a stream that dropped, still hears: when the window comes forward and once a minute
+  if (inApp) {
+    window.addEventListener('focus', heardAsks);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) heardAsks(); });
+    setInterval(() => { if (!document.hidden) heardAsks(); }, 60 * 1000);
+  }
   bus.on('live', ({ t }) => {
     if (t === 'comments' || t === 'beams' || t === 'again') notes.refresh();
     if (t === 'asks' || t === 'again') heardAsks();

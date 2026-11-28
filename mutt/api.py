@@ -977,6 +977,7 @@ def ask_in(req):
     user = req.db.execute('SELECT id FROM users WHERE username = ?',
                           (auth.normalize_username(body.get('username')),)).fetchone()
     if user:
+        stored = False
         with db.transaction(req.db):
             # an ask never ends another's; past a few open ones, more are dropped unseen
             open_now = req.db.execute('SELECT COUNT(*) FROM vouches WHERE user_id = ? AND kind = ? AND by_id IS NULL '
@@ -985,10 +986,12 @@ def ask_in(req):
             if open_now < auth.ASKS_OPEN_MOST:
                 req.db.execute('INSERT INTO vouches (id, user_id, kind, token_hash, digits, asked_at) VALUES (?, ?, ?, ?, ?, ?)',
                                (secrets.token_urlsafe(12), user['id'], kind, token_hash, digits, now()))
-                live.tell_person(user['id'], 'asks')     # every device of the account, either kind
-                if kind == 'vouch':
-                    for r in req.db.execute('SELECT person_id FROM trusted_people WHERE user_id = ?', (user['id'],)).fetchall():
-                        live.tell_person(r[0], 'asks')
+                stored = True
+        if stored:   # told once it is written, so a device that looks finds it
+            live.tell_person(user['id'], 'asks')     # every device of the account, either kind
+            if kind == 'vouch':
+                for r in req.db.execute('SELECT person_id FROM trusted_people WHERE user_id = ?', (user['id'],)).fetchall():
+                    live.tell_person(r[0], 'asks')
     return json_response({'ask': token, 'digits': digits})
 
 

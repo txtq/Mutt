@@ -186,7 +186,7 @@ CL=$(add "post the parcel tomorrow" $LIST)
 echo "a day alone: $(curl -s "${A[@]}" "${J[@]}" -X POST $B/api/blocks/$CL/comet -d '{"tz":0}' | j "(lambda c: (c['time'], (c['at'] - c['ahead']) // 3600000))(d['comet'])")"
 echo "comets: $(curl -s "${A[@]}" "$B/api/comets" | j "[(c['title'], c['planet'] == '$LIST') for c in d['comets']]")"
 # a list says which of its items are comets and which name a day and could be (each item's menu offers it)
-add "milk" $LIST >/dev/null; CB=$(add "return the books Friday" $LIST)
+add "milk" $LIST >/dev/null; CB=$(add "return the books $(python3 -c "import datetime as d; print((d.datetime.now(d.timezone.utc) + d.timedelta(days=2)).strftime('%A'))")" $LIST)   # a weekday still to come (a fixed one failed on its own day, past 9:00)
 echo "a list's comets: $(curl -s "${A[@]}" "$B/api/drawers/$LIST/comets?tz=0" | j "(list(d['comets']) == ['$CL'], d['could'] == ['$CB'])")"
 rule "someone saw which of another's list items are comets" "$(status "${U[@]}" "$B/api/drawers/$LIST/comets?tz=0")" "404"
 # Done on a list item's comet (from the sky, or the note under the clock) ticks it off on its list; Undo unticks it

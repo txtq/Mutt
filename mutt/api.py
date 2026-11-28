@@ -977,24 +977,37 @@ def ask_in(req):
     token, token_hash, digits = auth.ask_token()
     user = req.db.execute('SELECT id FROM users WHERE username = ?',
                           (auth.normalize_username(body.get('username')),)).fetchone()
-    if user:
-        stored = False
-        with db.transaction(req.db):
-            # an ask never ends another's; past a few open ones, more are dropped unseen
-            open_now = req.db.execute('SELECT COUNT(*) FROM vouches WHERE user_id = ? AND kind = ? AND by_id IS NULL '
-                                      'AND cancelled_at IS NULL AND used_at IS NULL AND asked_at > ?',
-                                      (user['id'], kind, now() - ask_live_for(kind))).fetchone()[0]
-            if open_now < auth.ASKS_OPEN_MOST:
-                req.db.execute('INSERT INTO vouches (id, user_id, kind, token_hash, digits, asked_at) VALUES (?, ?, ?, ?, ?, ?)',
-                               (secrets.token_urlsafe(12), user['id'], kind, token_hash, digits, now()))
-                stored = True
-        if stored:   # told once it is written, so a device that looks finds it
-            live.tell_person(user['id'], 'asks')     # every device of the account, either kind
-            if kind == 'vouch':
-                for r in req.db.execute('SELECT person_id FROM trusted_people WHERE user_id = ?', (user['id'],)).fetchall():
-                    live.tell_person(r[0], 'asks')
+    if user:   # written on its own connection: a slow write (the database busy) never makes a real name answer later
+        writing = threading.Thread(target=ask_write, args=(user['id'], kind, token_hash, digits), daemon=True)
+        writing.start()
+        writing.join(max(0.0, auth.ASK_TAKES - (time.monotonic() - began)))   # written before the answer, unless slow
     time.sleep(max(0.0, auth.ASK_TAKES - (time.monotonic() - began)))   # a missing name answers no sooner than a real one
     return json_response({'ask': token, 'digits': digits})
+
+
+def ask_write(user_id, kind, token_hash, digits):
+    """Keeps a real name's ask (ask_in), on a connection of its own so the answer never waits past ASK_TAKES for it."""
+    conn = db.connect()
+    try:
+        stored = False
+        with db.transaction(conn):
+            # an ask never ends another's; past a few open ones, more are dropped unseen
+            open_now = conn.execute('SELECT COUNT(*) FROM vouches WHERE user_id = ? AND kind = ? AND by_id IS NULL '
+                                    'AND cancelled_at IS NULL AND used_at IS NULL AND asked_at > ?',
+                                    (user_id, kind, now() - ask_live_for(kind))).fetchone()[0]
+            if open_now < auth.ASKS_OPEN_MOST:
+                conn.execute('INSERT INTO vouches (id, user_id, kind, token_hash, digits, asked_at) VALUES (?, ?, ?, ?, ?, ?)',
+                             (secrets.token_urlsafe(12), user_id, kind, token_hash, digits, now()))
+                stored = True
+        if stored:   # told once it is written, so a device that looks finds it
+            live.tell_person(user_id, 'asks')     # every device of the account, either kind
+            if kind == 'vouch':
+                for r in conn.execute('SELECT person_id FROM trusted_people WHERE user_id = ?', (user_id,)).fetchall():
+                    live.tell_person(r[0], 'asks')
+    except Exception:
+        traceback.print_exc()
+    finally:
+        conn.close()
 
 
 def ask_opens(conn, v, at):

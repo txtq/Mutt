@@ -112,6 +112,12 @@ shape() { ask "$1" "$2" vouch | pick "sorted(d) == ['ask','digits'] and len(d['a
 rule "asking told whether a name exists or has a trusted person" "$(shape 8.8.0.1 lost) $(shape 8.8.0.2 nobodyset) $(shape 8.8.0.3 no-such-person)" "True True True"
 took() { curl -s -o /dev/null -w '%{time_total}' "${JA[@]}" -H "X-Forwarded-For: $1" -X POST $B/api/auth/ask -d "{\"username\":\"$2\",\"kind\":\"vouch\"}"; }
 rule "asking took less time for a missing name" "$(python3 -c "import sys; print(all(float(t) >= 0.25 for t in sys.argv[1:]))" $(took 8.8.0.4 nobodyset) $(took 8.8.0.5 no-such-person) $(took 8.8.0.6 nobodyset))" True
+# the database busy (another write holds it for 2 s): a real name still answers as soon as a missing one
+MUTT_DATA_DIR="$SP/data" python3 -c "
+from mutt import db; import time; c = db.connect(); c.execute('BEGIN IMMEDIATE'); time.sleep(2); c.execute('ROLLBACK')" & HOLD=$!
+sleep 0.3
+rule "a real name answered slower while the database was busy" "$(python3 -c "import sys; print(all(0.25 <= float(t) < 0.6 for t in sys.argv[1:]))" $(took 8.8.0.7 lost) $(took 8.8.0.8 no-such-person))" True
+wait $HOLD; sleep 0.5   # (its ask is written once the database is free: before the cancel below)
 curl -s -o /dev/null "${L[@]}" "${JA[@]}" -X POST $B/api/me/asks/cancel
 # a cancelled vouch lets nobody in; a yes is never blind
 T=$(ask 8.8.1.1 lost vouch | pick "d['ask']"); ID=$(theirs "${F[@]}")

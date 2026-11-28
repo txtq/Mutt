@@ -978,19 +978,22 @@ def ask_in(req):
     user = req.db.execute('SELECT id FROM users WHERE username = ?',
                           (auth.normalize_username(body.get('username')),)).fetchone()
     if user:   # written on its own connection: a slow write (the database busy) never makes a real name answer later
-        writing = threading.Thread(target=ask_write, args=(user['id'], kind, token_hash, digits), daemon=True)
+        writing = threading.Thread(target=ask_write, args=(user['id'], kind, token_hash, digits, began), daemon=True)
         writing.start()
         writing.join(max(0.0, auth.ASK_TAKES - (time.monotonic() - began)))   # written before the answer, unless slow
     time.sleep(max(0.0, auth.ASK_TAKES - (time.monotonic() - began)))   # a missing name answers no sooner than a real one
     return json_response({'ask': token, 'digits': digits})
 
 
-def ask_write(user_id, kind, token_hash, digits):
-    """Keeps a real name's ask (ask_in), on a connection of its own so the answer never waits past ASK_TAKES for it."""
+def ask_write(user_id, kind, token_hash, digits, began):
+    """Keeps a real name's ask (ask_in), on a connection of its own so the answer never waits past ASK_TAKES for it.
+    One that waited past ASK_WRITE_MOST for the database is dropped unseen, as one past ASKS_OPEN_MOST is."""
     conn = db.connect()
     try:
         stored = False
         with db.transaction(conn):
+            if time.monotonic() - began > auth.ASK_WRITE_MOST:
+                return
             # an ask never ends another's; past a few open ones, more are dropped unseen
             open_now = conn.execute('SELECT COUNT(*) FROM vouches WHERE user_id = ? AND kind = ? AND by_id IS NULL '
                                     'AND cancelled_at IS NULL AND used_at IS NULL AND asked_at > ?',

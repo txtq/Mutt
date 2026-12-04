@@ -94,12 +94,14 @@ def db():
 owner = Browser('10.0.1.1')
 print('signup:', owner.call('POST', '/api/auth/signup', {'username': 'keyholder', 'pin': '204857'})[0])
 d1, d2 = secrets.randbelow(p256.N - 1) + 1, secrets.randbelow(p256.N - 1) + 1
-print('keep a key, outside the app (expect 404):', owner.call('POST', '/api/auth/key', {'publicKey': pub(d1)}, app=False)[0])
-print('keep a key that is no key (expect 400):', owner.call('POST', '/api/auth/key', {'publicKey': base64.b64encode(p256.x963((Q[0], Q[1] ^ 1))).decode()})[0])
-print('keep a key, signed out (expect 401):', Browser().call('POST', '/api/auth/key', {'publicKey': pub(d1)})[0])
-status, said = owner.call('POST', '/api/auth/key', {'publicKey': pub(d1)})
+print('keep a key, outside the app (expect 404):', owner.call('POST', '/api/auth/key', {'publicKey': pub(d1), 'pin': '204857'}, app=False)[0])
+print('keep a key that is no key (expect 400):', owner.call('POST', '/api/auth/key', {'publicKey': base64.b64encode(p256.x963((Q[0], Q[1] ^ 1))).decode(), 'pin': '204857'})[0])
+print('keep a key, signed out (expect 401):', Browser().call('POST', '/api/auth/key', {'publicKey': pub(d1), 'pin': '204857'})[0])
+rule('a sign-in keeps a key without the code', owner.call('POST', '/api/auth/key', {'publicKey': pub(d1)})[0], 400)
+rule('a sign-in keeps a key with a wrong code', owner.call('POST', '/api/auth/key', {'publicKey': pub(d1), 'pin': '999991'})[0], 403)
+status, said = owner.call('POST', '/api/auth/key', {'publicKey': pub(d1), 'pin': '204857'})
 kid = said.get('keyId')
-print('keep a key, just signed in:', status, 'its id is its key\'s:', kid == hashlib.sha256(p256.x963(p256.multiply(d1))).hexdigest()[:32])
+print('keep a key, with the code:', status, 'its id is its key\'s:', kid == hashlib.sha256(p256.x963(p256.multiply(d1))).hexdigest()[:32])
 print('a challenge, outside the app (expect 404):', owner.call('POST', '/api/auth/key/challenge', app=False)[0])
 mac = Browser('10.0.2.1')
 c = mac.challenge()
@@ -127,19 +129,20 @@ rule('the right key gets past a lockout its misses made', guess.key_in('keyholde
 rule('a right code gets past a lockout key misses made', guess.call('POST', '/api/auth/login', {'username': 'keyholder', 'pin': '204857'})[0], 429)
 print('the right key from another place (expect 200):', Browser('10.0.4.2').key_in('keyholder', kid, d1)[0])
 
-# signing out keeps the key; a sign-in older than the enrol window keeps none
+# signing out keeps the key; a key one account keeps is never moved to another
 print('signed out:', mac.call('POST', '/api/auth/logout')[0], 'the key still signs in (expect 200):', mac.key_in('keyholder', kid, d1)[0])
-stale = Browser('10.0.5.1')
-stale.call('POST', '/api/auth/login', {'username': 'keyless', 'pin': '304958'})
-db().execute("UPDATE sessions SET created_at = created_at - 600 WHERE user_id = (SELECT id FROM users WHERE username = 'keyless')")
-rule('a sign-in long past (not just after a code) keeps a key', stale.call('POST', '/api/auth/key', {'publicKey': pub(d2)})[0], 403)
+print('another account keeps the same key (expect 409):', other.call('POST', '/api/auth/key', {'publicKey': pub(d1), 'pin': '304958'})[0],
+      'and it still signs in its own (expect 200):', Browser('10.0.5.1').key_in('keyholder', kid, d1)[0])
+flood = Browser('10.0.5.2')
+print('challenges from one place in a minute, the 20th and 21st:', [flood.call('POST', '/api/auth/key/challenge')[0] for _ in range(21)][-2:])
 
 # a new code: this Mac's key stays, every other Mac's goes
 one, two = Browser('10.0.6.1'), Browser('10.0.6.2')
+d1, d2 = secrets.randbelow(p256.N - 1) + 1, secrets.randbelow(p256.N - 1) + 1   # two Macs of its own
 one.call('POST', '/api/auth/signup', {'username': 'twomacs', 'pin': '405869'})
-k1 = one.call('POST', '/api/auth/key', {'publicKey': pub(d1)})[1].get('keyId')
+k1 = one.call('POST', '/api/auth/key', {'publicKey': pub(d1), 'pin': '405869'})[1].get('keyId')
 two.call('POST', '/api/auth/login', {'username': 'twomacs', 'pin': '405869'})
-k2 = two.call('POST', '/api/auth/key', {'publicKey': pub(d2)})[1].get('keyId')
+k2 = two.call('POST', '/api/auth/key', {'publicKey': pub(d2), 'pin': '405869'})[1].get('keyId')
 print('a new code:', one.call('POST', '/api/me/pin', {'current': '405869', 'next': '516970'})[0])
 print('this Mac\'s key after a new code (expect 200):', Browser('10.0.6.3').key_in('twomacs', k1, d1)[0])
 rule('another Mac\'s key signs in after a new code', Browser('10.0.6.4').key_in('twomacs', k2, d2)[0], 401)

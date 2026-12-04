@@ -419,25 +419,22 @@ def end_other_sessions(conn, user_id, keep_token):
 KEY_CHALLENGE_TTL = 60
 KEY_CHALLENGE_PREFIX = 'mutt-key-sign-in.'   # what a key signs always starts so, so it signs nothing else of Mutt's
 KEY_CHALLENGES_MAX = 2000                    # waiting at once, from everyone together
-KEY_ENROL_WINDOW = 5 * 60                    # a key is kept only by a sign-in this fresh (made just after a right code)
+KEY_CHALLENGES_PER_PLACE = 20                # a minute, from one place (its address), so one place can't use up the rest
 KEYS_PER_ACCOUNT = 20
+key_challenges_by_ip = RateLimiter(limit=KEY_CHALLENGES_PER_PLACE, window=60)
 
 
 def key_id(public_key):
     return hashlib.sha256(bytes(public_key)).hexdigest()[:32]
 
 
-def session_age(conn, token):
-    row = conn.execute('SELECT created_at FROM sessions WHERE token_hash = ?', (_token_hash(token or ''),)).fetchone()
-    return time.time() - row[0] if row else None
-
-
 def keep_key(conn, user_id, public_key, token):
-    """Keep a key's public half (65 bytes, x963) for `user_id`, tied to this sign-in. Returns its id."""
+    """Keep a key's public half (65 bytes, x963) for `user_id`, tied to this sign-in. Returns its id,
+    or None when another account keeps it."""
     kid, now = key_id(public_key), time.time()
     owner = conn.execute('SELECT user_id FROM device_keys WHERE key_id = ?', (kid,)).fetchone()
     if owner and owner[0] != user_id:
-        conn.execute('DELETE FROM device_keys WHERE key_id = ?', (kid,))   # a Mac handed on keeps one account a key
+        return None   # kept for another account: never moved (a public key is no secret), never shared
     conn.execute('INSERT INTO device_keys (key_id, user_id, public_key, made_at, session_hash) VALUES (?, ?, ?, ?, ?) '
                  'ON CONFLICT(key_id) DO UPDATE SET session_hash = excluded.session_hash',
                  (kid, user_id, bytes(public_key), now, _token_hash(token)))

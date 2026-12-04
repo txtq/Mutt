@@ -764,24 +764,28 @@ def _key_bytes(value, most):
 
 @route('POST', r'/api/auth/key')
 def keep_device_key(req):
-    """The Mac keeps a key behind Touch ID; Mutt keeps its public half. Only just after a right
-    code (a fresh sign-in); signing out keeps it, a new code drops every other Mac's."""
+    """The Mac keeps a key behind Touch ID; Mutt keeps its public half. Only with the account's code,
+    so a sign-in let in another way (a stolen cookie, an ask, a key) can never make itself a key.
+    Signing out keeps it; a new code drops every other Mac's."""
     _app_only(req)
-    age = auth.session_age(req.db, req.session_token)
-    if age is None or age > auth.KEY_ENROL_WINDOW:
-        raise HttpError(403, 'Sign in with your code first.')
-    raw = _key_bytes(req.json().get('publicKey'), 200)
+    body = req.json()
+    pin_gate(req, req.user, str(body.get('pin') or ''), wrong_status=403)
+    raw = _key_bytes(body.get('publicKey'), 200)
     point = p256.public_key(raw) if raw else None
     if not point:
         raise HttpError(400, 'That isn’t a key.')
-    return json_response({'keyId': auth.keep_key(req.db, req.user['id'], p256.x963(point), req.session_token)})
+    kid = auth.keep_key(req.db, req.user['id'], p256.x963(point), req.session_token)
+    if not kid:
+        raise HttpError(409, 'That key is kept for another account.')
+    return json_response({'keyId': kid})
 
 
 @route('POST', r'/api/auth/key/challenge', auth=False)
 def key_challenge(req):
     _app_only(req)
-    if auth.login_failures_by_ip.retry_after(req.client_ip):
+    if auth.login_failures_by_ip.retry_after(req.client_ip) or auth.key_challenges_by_ip.retry_after(req.client_ip):
         raise HttpError(429, 'Too many tries. Wait a few minutes.')
+    auth.key_challenges_by_ip.hit(req.client_ip)
     challenge = auth.new_key_challenge(req.db)
     if not challenge:
         raise HttpError(429, 'Too many tries. Wait a few minutes.')

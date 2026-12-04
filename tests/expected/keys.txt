@@ -6,7 +6,9 @@ signup: 200
 keep a key, outside the app (expect 404): 404
 keep a key that is no key (expect 400): 400
 keep a key, signed out (expect 401): 401
-keep a key, just signed in: 200 its id is its key's: True
+rule holds: a sign-in keeps a key without the code -> no
+rule holds: a sign-in keeps a key with a wrong code -> no
+keep a key, with the code: 200 its id is its key's: True
 a challenge, outside the app (expect 404): 404
 a challenge lasts (seconds): 60
 signed challenge (expect 200): 200 keyholder
@@ -23,7 +25,8 @@ rule holds: the right key gets past a lockout its misses made -> no
 rule holds: a right code gets past a lockout key misses made -> no
 the right key from another place (expect 200): 200
 signed out: 200 the key still signs in (expect 200): 200
-rule holds: a sign-in long past (not just after a code) keeps a key -> no
+another account keeps the same key (expect 409): 409 and it still signs in its own (expect 200): 200
+challenges from one place in a minute, the 20th and 21st: [200, 429]
 a new code: 200
 this Mac's key after a new code (expect 200): 200
 rule holds: another Mac's key signs in after a new code -> no

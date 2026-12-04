@@ -25,7 +25,7 @@ import secrets
 import threading
 import time
 
-from . import db
+from . import db, p256
 
 SESSION_COOKIE = 'mutt_session'
 SESSION_TTL = 60 * 60 * 24 * 30
@@ -409,6 +409,88 @@ def end_session(conn, token):
 def end_other_sessions(conn, user_id, keep_token):
     conn.execute('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?',
                  (user_id, _token_hash(keep_token or '')))
+    drop_other_keys(conn, user_id, keep_token)
+
+
+# ---------------------------------------------------------------- fingerprint keys (5f, inside the app only)
+
+# The Mac keeps a key behind Touch ID; Mutt keeps its public half (device_keys) and signs in
+# whoever signs a challenge it gave out in the last KEY_CHALLENGE_TTL seconds, once.
+KEY_CHALLENGE_TTL = 60
+KEY_CHALLENGE_PREFIX = 'mutt-key-sign-in.'   # what a key signs always starts so, so it signs nothing else of Mutt's
+KEY_CHALLENGES_MAX = 2000                    # waiting at once, from everyone together
+KEY_ENROL_WINDOW = 5 * 60                    # a key is kept only by a sign-in this fresh (made just after a right code)
+KEYS_PER_ACCOUNT = 20
+
+
+def key_id(public_key):
+    return hashlib.sha256(bytes(public_key)).hexdigest()[:32]
+
+
+def session_age(conn, token):
+    row = conn.execute('SELECT created_at FROM sessions WHERE token_hash = ?', (_token_hash(token or ''),)).fetchone()
+    return time.time() - row[0] if row else None
+
+
+def keep_key(conn, user_id, public_key, token):
+    """Keep a key's public half (65 bytes, x963) for `user_id`, tied to this sign-in. Returns its id."""
+    kid, now = key_id(public_key), time.time()
+    owner = conn.execute('SELECT user_id FROM device_keys WHERE key_id = ?', (kid,)).fetchone()
+    if owner and owner[0] != user_id:
+        conn.execute('DELETE FROM device_keys WHERE key_id = ?', (kid,))   # a Mac handed on keeps one account a key
+    conn.execute('INSERT INTO device_keys (key_id, user_id, public_key, made_at, session_hash) VALUES (?, ?, ?, ?, ?) '
+                 'ON CONFLICT(key_id) DO UPDATE SET session_hash = excluded.session_hash',
+                 (kid, user_id, bytes(public_key), now, _token_hash(token)))
+    conn.execute('DELETE FROM device_keys WHERE user_id = ? AND key_id NOT IN (SELECT key_id FROM device_keys '
+                 'WHERE user_id = ? ORDER BY COALESCE(used_at, made_at) DESC LIMIT ?)', (user_id, user_id, KEYS_PER_ACCOUNT))
+    return kid
+
+
+def drop_other_keys(conn, user_id, keep_token=None):
+    """A new code: every Mac's key but the one that came with `keep_token` (none: every key) goes."""
+    conn.execute('DELETE FROM device_keys WHERE user_id = ? AND (session_hash IS NULL OR session_hash != ?)',
+                 (user_id, _token_hash(keep_token) if keep_token else ''))
+
+
+def new_key_challenge(conn):
+    """A challenge for a key to sign, or None when too many are waiting."""
+    now = time.time()
+    conn.execute('DELETE FROM key_challenges WHERE made_at < ?', (now - KEY_CHALLENGE_TTL,))
+    if conn.execute('SELECT COUNT(*) FROM key_challenges').fetchone()[0] >= KEY_CHALLENGES_MAX:
+        return None
+    challenge = KEY_CHALLENGE_PREFIX + secrets.token_urlsafe(32)
+    conn.execute('INSERT INTO key_challenges (challenge_hash, made_at) VALUES (?, ?)', (_token_hash(challenge), now))
+    return challenge
+
+
+def take_key_challenge(conn, challenge):
+    """Is `challenge` one Mutt gave out, unused and fresh? It is used up either way."""
+    if not isinstance(challenge, str) or not challenge.startswith(KEY_CHALLENGE_PREFIX) or len(challenge) > 200:
+        return False
+    digest = _token_hash(challenge)
+    row = conn.execute('SELECT made_at FROM key_challenges WHERE challenge_hash = ?', (digest,)).fetchone()
+    if not row:
+        return False
+    conn.execute('DELETE FROM key_challenges WHERE challenge_hash = ?', (digest,))
+    return time.time() - row[0] <= KEY_CHALLENGE_TTL
+
+
+def try_device_key(conn, user, kid, challenge, signature, ip, device=None):
+    """Check a signed challenge under the same lockout rules as a code (its misses count with
+    wrong codes). Returns None when it signs in, else a failure as in `try_pin`."""
+    def ok():
+        fresh = take_key_challenge(conn, challenge)
+        row = conn.execute('SELECT public_key FROM device_keys WHERE key_id = ? AND user_id = ?',
+                           (str(kid or '')[:64], user['id'])).fetchone()
+        return bool(fresh and row and p256.verify(bytes(row[0]), challenge.encode(), signature))
+    failure, _ = _guarded(conn, 'login_failures', user['id'], ip, ok, device)
+    if failure and failure[0] == 401:
+        return 401, 'Not recognised.', {}
+    return failure
+
+
+def key_signed_in(conn, kid, token):
+    conn.execute('UPDATE device_keys SET used_at = ?, session_hash = ? WHERE key_id = ?', (time.time(), _token_hash(token), kid))
 
 
 def prune_sessions(conn):

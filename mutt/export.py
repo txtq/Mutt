@@ -356,6 +356,9 @@ def everything(conn, user, drawers, folder_of, files, root, skies=(), sky_folder
             # The Share menu's keys: when each was made and last used (the keys themselves are never kept).
             'shareMenuKeys': [{'made': iso(r['made_at']), 'lastUsed': iso(r['used_at'])} for r in conn.execute(
                 'SELECT made_at, used_at FROM send_keys WHERE user_id = ? ORDER BY made_at', (user['id'],))],
+            # Macs that sign in with a fingerprint: when each key was made and last used (only its public half is kept).
+            'fingerprintKeys': [{'made': iso(r['made_at']), 'lastUsed': iso(r['used_at'])} for r in conn.execute(
+                'SELECT made_at, used_at FROM device_keys WHERE user_id = ? ORDER BY made_at', (user['id'],))],
         },
         'planets': planets,
         'constellations': [{

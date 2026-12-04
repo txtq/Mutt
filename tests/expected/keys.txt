@@ -1,0 +1,29 @@
+the vectors' key is d·G: True
+vector "sample": right True, as DER True, other words False, s changed False, -s (n-s) True
+vector "test": right True, as DER True, other words False, s changed False, -s (n-s) True
+r = 0, s = n, a point off the curve: False False None
+signup: 200
+keep a key, outside the app (expect 404): 404
+keep a key that is no key (expect 400): 400
+keep a key, signed out (expect 401): 401
+keep a key, just signed in: 200 its id is its key's: True
+a challenge, outside the app (expect 404): 404
+a challenge lasts (seconds): 60
+signed challenge (expect 200): 200 keyholder
+then signed in as: keyholder
+rule holds: a challenge used twice signs in -> no
+rule holds: a key not kept for the account signs in -> no
+rule holds: a challenge older than its life signs in -> no
+rule holds: a challenge Mutt never gave signs in -> no
+rule holds: a signature over other words signs in -> no
+rule holds: someone else's key signs in to another account -> no
+rule holds: a key signs in outside the app -> no
+wrong keys from one place: [401, 401, 401, 401, 429]
+rule holds: the right key gets past a lockout its misses made -> no
+rule holds: a right code gets past a lockout key misses made -> no
+the right key from another place (expect 200): 200
+signed out: 200 the key still signs in (expect 200): 200
+rule holds: a sign-in long past (not just after a code) keeps a key -> no
+a new code: 200
+this Mac's key after a new code (expect 200): 200
+rule holds: another Mac's key signs in after a new code -> no

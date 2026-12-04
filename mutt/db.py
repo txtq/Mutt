@@ -319,6 +319,16 @@ def migrate(conn):
                  'device_hash TEXT NOT NULL, '
                  'user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, '
                  'seen_at REAL NOT NULL, PRIMARY KEY (device_hash, user_id))')
+    # Fingerprint sign-in inside the Mac app (5f): the public half of a key the Mac keeps in its
+    # Secure Enclave behind Touch ID. session_hash is the sign-in it last came with, so a code
+    # change can keep this Mac's key and drop the others (auth.drop_other_keys).
+    conn.execute('CREATE TABLE IF NOT EXISTS device_keys ('
+                 'key_id TEXT PRIMARY KEY, '
+                 'user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, '
+                 'public_key BLOB NOT NULL, made_at REAL NOT NULL, used_at REAL, session_hash TEXT)')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_device_keys_user ON device_keys(user_id)')
+    # A challenge a key signs to sign in: used once, and only for auth.KEY_CHALLENGE_TTL.
+    conn.execute('CREATE TABLE IF NOT EXISTS key_challenges (challenge_hash TEXT PRIMARY KEY, made_at REAL NOT NULL)')
     # How close someone's galaxy sits to yours in the universe: raised when you
     # visit it or save one of its files, fading as time passes (api.draw_near).
     conn.execute('CREATE TABLE IF NOT EXISTS nearness ('

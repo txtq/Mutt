@@ -1,4 +1,6 @@
 """HTTP API: accounts, settings, galaxies, drawers (planets), files (blocks), connections."""
+import base64
+import binascii
 import gzip
 import hmac
 import json
@@ -16,7 +18,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
-from . import auth, books, convert, db, documents, export, hear, kinds, links, live, media, privacy, quotes, recipes, sight, sorting, transcode, webpush, when
+from . import auth, books, convert, db, documents, export, hear, kinds, links, live, media, p256, privacy, quotes, recipes, sight, sorting, transcode, webpush, when
 from . import modes as modes_registry
 from . import split as split_moons
 from .web import HttpError, Response, content_disposition, file_response, json_response, route, stream_to_file
@@ -748,6 +750,72 @@ def login(req):
                          headers=[auth.cookie_header(req, token), auth.remember_device(req, req.db, user['id'])])
 
 
+# ---------------------------------------------------------------- fingerprint sign-in (5f, inside the app only)
+
+def _key_bytes(value, most):
+    """Base64 from the app (a public key or a signature) → bytes, or None."""
+    if not isinstance(value, str) or len(value) > most:
+        return None
+    try:
+        return base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+
+
+@route('POST', r'/api/auth/key')
+def keep_device_key(req):
+    """The Mac keeps a key behind Touch ID; Mutt keeps its public half. Only just after a right
+    code (a fresh sign-in); signing out keeps it, a new code drops every other Mac's."""
+    _app_only(req)
+    age = auth.session_age(req.db, req.session_token)
+    if age is None or age > auth.KEY_ENROL_WINDOW:
+        raise HttpError(403, 'Sign in with your code first.')
+    raw = _key_bytes(req.json().get('publicKey'), 200)
+    point = p256.public_key(raw) if raw else None
+    if not point:
+        raise HttpError(400, 'That isn’t a key.')
+    return json_response({'keyId': auth.keep_key(req.db, req.user['id'], p256.x963(point), req.session_token)})
+
+
+@route('POST', r'/api/auth/key/challenge', auth=False)
+def key_challenge(req):
+    _app_only(req)
+    if auth.login_failures_by_ip.retry_after(req.client_ip):
+        raise HttpError(429, 'Too many tries. Wait a few minutes.')
+    challenge = auth.new_key_challenge(req.db)
+    if not challenge:
+        raise HttpError(429, 'Too many tries. Wait a few minutes.')
+    return json_response({'challenge': challenge, 'seconds': auth.KEY_CHALLENGE_TTL})
+
+
+@route('POST', r'/api/auth/key/login', auth=False)
+def key_login(req):
+    """Signed in by a key the Mac signed a challenge with: the same answer as `login`."""
+    _app_only(req)
+    body = req.json()
+    username = auth.normalize_username(body.get('username'))
+    user = req.db.execute('SELECT * FROM users WHERE username = ?', (username,)).fetchone()
+    wait = auth.login_failures_by_ip.retry_after(req.client_ip)
+    if wait:
+        raise HttpError(429, f'Too many tries. Wait {auth.format_wait(wait)} and try again.', retryAfter=wait)
+    if not user:
+        auth.login_failures_by_ip.hit(req.client_ip)
+        raise HttpError(401, 'Not recognised.')
+    kid = str(body.get('keyId') or '')
+    signature = _key_bytes(body.get('signature'), 200) or b''
+    failure = auth.try_device_key(req.db, user, kid, body.get('challenge'), signature, req.client_ip,
+                                  device=req.cookie(auth.DEVICE_COOKIE))
+    if failure:
+        status, message, extra = failure
+        raise HttpError(status, message, **extra)
+    token = auth.create_session(req.db, user['id'])
+    auth.key_signed_in(req.db, kid, token)
+    short = bool(user['short_code'])
+    return json_response({'user': me_json(req, user, short), 'prefs': user_prefs(user),
+                          'stats': user_stats(req.db, user['id'])},
+                         headers=[auth.cookie_header(req, token), auth.remember_device(req, req.db, user['id'])])
+
+
 @route('POST', r'/api/auth/logout', auth=False)
 def logout(req):
     if req.session_token:
@@ -867,6 +935,7 @@ def set_new_code(req, user, pin, new_key=True):
             req.db.execute('UPDATE users SET pin_hash = ?, pin_salt = ?, short_code = 0 WHERE id = ?', (pin_hash, salt, user['id']))
             code_changed(req, user['id'])
         req.db.execute('DELETE FROM sessions WHERE user_id = ?', (user['id'],))
+        auth.drop_other_keys(req.db, user['id'])   # (5f) a new code: no Mac signs in by a key made before it
         req.db.execute('DELETE FROM login_failures WHERE user_id = ?', (user['id'],))
         req.db.execute("UPDATE reset_requests SET state = 'done', answered_at = ? WHERE user_id = ? "
                        "AND state IN ('waiting', 'sent')", (now(), user['id']))

@@ -20,7 +20,7 @@ rule holds: a challenge Mutt never gave signs in -> no
 rule holds: a signature over other words signs in -> no
 rule holds: someone else's key signs in to another account -> no
 rule holds: a key signs in outside the app -> no
-wrong keys from one place: [401, 401, 401, 401, 429]
+wrong keys from one place: [401, 401, 401, 401, 401]
 rule holds: the right key gets past a lockout its misses made -> no
 rule holds: a right code gets past a lockout key misses made -> no
 the right key from another place (expect 200): 200

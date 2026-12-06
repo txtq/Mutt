@@ -475,13 +475,17 @@ def take_key_challenge(conn, challenge):
 def try_device_key(conn, user, kid, challenge, signature, ip, device=None):
     """Check a signed challenge under the same lockout rules as a code (its misses count with
     wrong codes). Returns None when it signs in, else a failure as in `try_pin`."""
+    tried = []
     def ok():
+        tried.append(1)
         fresh = take_key_challenge(conn, challenge)
         row = conn.execute('SELECT public_key FROM device_keys WHERE key_id = ? AND user_id = ?',
                            (str(kid or '')[:64], user['id'])).fetchone()
         return bool(fresh and row and p256.verify(bytes(row[0]), challenge.encode(), signature))
     failure, _ = _guarded(conn, 'login_failures', user['id'], ip, ok, device)
-    if failure and failure[0] == 401:
+    # (leftovers-4) a key tried and refused is said so even when its miss starts a lockout (counted all the same): the
+    # Mac lets go of a refused key at once, so a dropped key's touches never go on locking the code
+    if failure and (failure[0] == 401 or tried):
         return 401, 'Not recognised.', {}
     if failure and failure[0] == 429:   # (leftovers-4) no code was typed: the wait is said as the key route's own
         wait = failure[2].get('retryAfter') or 60

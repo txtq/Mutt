@@ -483,6 +483,9 @@ def try_device_key(conn, user, kid, challenge, signature, ip, device=None):
     failure, _ = _guarded(conn, 'login_failures', user['id'], ip, ok, device)
     if failure and failure[0] == 401:
         return 401, 'Not recognised.', {}
+    if failure and failure[0] == 429:   # (leftovers-4) no code was typed: the wait is said as the key route's own
+        wait = failure[2].get('retryAfter') or 60
+        return 429, f'Too many tries. Wait {format_wait(wait)} and try again.', {'retryAfter': wait}
     return failure
 
 

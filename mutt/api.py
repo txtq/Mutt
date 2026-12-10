@@ -752,6 +752,22 @@ def login(req):
 
 # ---------------------------------------------------------------- fingerprint sign-in (5f, inside the app only)
 
+def _app_only(req):
+    # inside the app only: the Mac app says itself with X-Mutt-App on every call; a browser hears nothing here
+    if not req.header('X-Mutt-App'):
+        raise HttpError(404, 'Not found.')
+
+
+def from_app(req):
+    # a call from the Mac app (it says X-Mutt-App); on browser-app this sits with the app's files (7191bae)
+    return req.header('X-Mutt-App') is not None
+
+
+def app_only(req):
+    if not from_app(req):
+        raise HttpError(404, 'Not found.')
+
+
 def _key_bytes(value, most):
     """Base64 from the app (a public key or a signature) → bytes, or None."""
     if not isinstance(value, str) or len(value) > most:

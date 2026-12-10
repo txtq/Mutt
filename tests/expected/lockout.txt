@@ -82,3 +82,7 @@ after the wait, in with a new code: 200 200
 rule holds: a vouch let in twice -> no
 rule holds: the other devices stayed signed in after a vouch -> no
 rule holds: a key already made stopped working after a vouch -> no
+signed in again, friend named again: 200 200
+the owner resets by the recovery key on the website: 200
+rule holds: a reset left the trusted people -> no
+rule holds: a reset by the recovery key left a vouch open -> no

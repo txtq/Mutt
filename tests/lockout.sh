@@ -169,3 +169,12 @@ rule "a vouch let in twice" "$(enter 8.8.5.3 lost "$T" 735295)" 401
 rule "the other devices stayed signed in after a vouch" "$(status "${L[@]}" "${J[@]}" $B/api/me)" 401
 RB=$(printf '{"username":"lost","key":"%s","pin":"735299"}' "$LKEY")
 rule "a key already made stopped working after a vouch" "$(status "${J[@]}" -H 'X-Forwarded-For: 8.8.5.4' -X POST $B/api/auth/recover -d "$RB")" 200
+# a reset by the recovery key (or a reset link) ends a vouch said yes to and the trusted people, as a new code does
+echo "signed in again, friend named again: $(status "${L[@]}" "${JA[@]}" -H 'X-Forwarded-For: 8.8.9.0' -X POST $B/api/auth/login -d '{"username":"lost","pin":"735299"}') $(name friend 735299)"
+LKEY=$(curl -s "${L[@]}" "${JA[@]}" -X POST $B/api/me/recovery-key | pick "d['recoveryKey']")
+T=$(ask 8.8.9.1 lost vouch | pick "d['ask']"); yes "$(theirs "${F[@]}")" "${F[@]}" >/dev/null
+RB=$(printf '{"username":"lost","key":"%s","pin":"735318"}' "$LKEY")
+echo "the owner resets by the recovery key on the website: $(status "${J[@]}" -c "$SP/l.txt" -H 'X-Forwarded-For: 8.8.9.2' -X POST $B/api/auth/recover -d "$RB")"
+rule "a reset left the trusted people" "$(asks "${L[@]}" | pick "len(d['trusted'])")" 0
+opennow
+rule "a reset by the recovery key left a vouch open" "$(enter 8.8.9.3 lost "$T" 735327)" 401

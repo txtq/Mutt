@@ -937,7 +937,7 @@ def set_new_code(req, user, pin, new_key=True):
                            'WHERE id = ?', (pin_hash, salt, key_hash, key_salt, now(), user['id']))
         else:   # (a vouch, 11b) a key already made is left as it was
             req.db.execute('UPDATE users SET pin_hash = ?, pin_salt = ?, short_code = 0 WHERE id = ?', (pin_hash, salt, user['id']))
-            code_changed(req, user['id'])
+        code_changed(req, user['id'])   # every way to a new code (key, link, vouch) ends the asks made under the old
         req.db.execute('DELETE FROM sessions WHERE user_id = ?', (user['id'],))
         auth.drop_other_keys(req.db, user['id'])   # (5f) a new code: no Mac signs in by a key made before it
         req.db.execute('DELETE FROM login_failures WHERE user_id = ?', (user['id'],))

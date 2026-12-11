@@ -1173,14 +1173,15 @@ def comet(s, seeded):
     for made in many:
         s.js('return fetch(`/api/blocks/${arguments[0]}`, { method: "DELETE", headers: { "X-Mutt": "1" } }).then((r) => r.ok)', made)
     # a list's items can be comets too: offered under its add box, marked at the item's end, in its menu
+    books_day = time.strftime('%A', time.localtime(time.time() + 2 * 86400))   # a weekday still to come (a fixed one failed on its own day)
     errands = s.js('''return (async () => {
         const send = (method, url, body) => fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Mutt': '1' },
           body: JSON.stringify(body) }).then((r) => r.json());
         const { drawer } = await send('POST', '/api/drawers', { title: 'Errands' });
         await send('PATCH', `/api/drawers/${drawer.id}`, { modes: { list: { on: true } } });
-        for (const t of ['Milk', 'Return the library books Friday']) await send('POST', '/api/blocks', { content: t, drawer: drawer.id });
+        for (const t of ['Milk', `Return the library books ${arguments[0]}`]) await send('POST', '/api/blocks', { content: t, drawer: drawer.id });
         return drawer.id;
-      })()''')
+      })()''', books_day)
     s.go(f'/p/{errands}')
     s.see('.lm-input', 'a list planet has no add box')
     s.type('.lm-input', 'Call the plumber tomorrow 9am')
@@ -1210,11 +1211,11 @@ def comet(s, seeded):
     # comets go to the top of the list, soonest first
     s.wait('return [...document.querySelectorAll(".lm-item")].slice(0, 2).every((li) => li.classList.contains("is-comet"))',
            'the comets did not move to the top of the list', 6)
-    # the box reads what the item says: "Friday" is the first choice, pressed
+    # the box reads what the item says: its weekday is the first choice, pressed
     books = s.js('return [...document.querySelectorAll(".lm-item")].find((li) => /library/.test(li.querySelector(".lm-text")?.value))')
     s.js('const r = arguments[0].getBoundingClientRect(); arguments[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + r.height / 2 }))', books)
     s.click(s.named('.menu button, .menu [role=menuitem]', 'Make it a comet…', "a file's menu has no Make it a comet…"))
-    s.named('.cm-ask-pick[aria-pressed="true"]', '“Friday', 'the comet box did not start from the day the item names')
+    s.named('.cm-ask-pick[aria-pressed="true"]', '“' + books_day, 'the comet box did not start from the day the item names')
     s.shot('comet-ask-read')
     s.click(s.named('.cm-ask .btn-quiet', 'Cancel', 'the comet box has no Cancel'))
     for c in s.fetch('/api/comets')['comets']:
